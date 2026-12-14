@@ -315,7 +315,8 @@ function advance(h){
     const d=Math.abs(e-(kp+L-1));
     if(s>bs+1e-9||(Math.abs(s-bs)<1e-9&&d<bd)){bs=s;bd=d;best=e}
   }
-  if(best>=0&&best+1>kp)setKp(best+1);
+  if(best>=0&&best+1>kp){setKp(best+1);const t=performance.now();P.lastAdv=t;hist.push({t,k:kp});while(hist.length&&t-hist[0].t>5000)hist.shift();
+    if(hist.length>=2){const a=hist[0],b=hist[hist.length-1],span=(b.t-a.t)/1000;if(span>=1){const raw=(b.k-a.k)/span;rate=rate*.6+Math.max(.8,Math.min(5,raw))*.4}}}
 }
 
 /* ---------- prompter ---------- */
@@ -337,7 +338,7 @@ function openP(id){
   const t=tokenize(s.text);
   $('#pt').innerHTML=t.html||'<p>(roteiro vazio)</p>';
   SP=[...$('#pt').querySelectorAll('.w')];K=[];KI=[];t.W.forEach((w,i)=>{if(w){K.push(w);KI.push(i)}});
-  kp=0;dimTo=0;cur=-1;P.hold=0;
+  kp=0;dimTo=0;cur=-1;P.hold=0;cv=0;hist=[];P.lastAdv=0;rate=2.5;
   $('#pti').textContent=s.title||'Sem título';
   $('#pr').hidden=false;$('#pr').classList.remove('hide');$('#pex').hidden=true;
   bindCfg($('#pex'));applyCfg();
@@ -368,7 +369,18 @@ function applyCfg(){
     requestAnimationFrame(measure);
   }
 }
-function measure(){tops=SP.map(s=>s.offsetTop)}
+let wline=[],ls=[],ln=[],lt=[],cv=0,rate=2.5,hist=[];
+function measure(){
+  tops=SP.map(s=>s.offsetTop);wline=new Array(SP.length);ls=[];ln=[];lt=[];let L=-1,prev=-1e9;
+  for(let i=0;i<SP.length;i++){if(Math.abs(tops[i]-prev)>2){L++;ls.push(i);ln.push(0);lt.push(tops[i]);prev=tops[i]}wline[i]=L;ln[L]++}
+}
+function lineY(wi){   // posição vertical contínua: dentro de cada linha, desliza até a próxima
+  const i=Math.max(0,Math.min(SP.length-1,Math.floor(wi))),f=Math.max(0,wi-i);
+  const L=wline[i],p=Math.min(1,((i-ls[L])+f)/ln[L]),t0=lt[L],t1=L+1<lt.length?lt[L+1]:t0+cfg.font*1.38;
+  return t0+p*(t1-t0);
+}
+function wordPos(c){const i=Math.max(0,Math.min(KI.length-1,Math.floor(c))),f=Math.max(0,Math.min(1,c-i));
+  if(!KI.length)return 0;const nx=i+1<KI.length?KI[i+1]:KI[i]+1;return KI[i]+f*(nx-KI[i])}
 window.addEventListener('resize',()=>{if(P.open)measure()});
 function setKp(k){kp=Math.max(0,Math.min(K.length,k));updateDim()}
 function updateDim(){
@@ -391,16 +403,23 @@ function loop(ts){
   const dt=Math.min(.05,((ts-(P.lt||ts))/1000)||0);P.lt=ts;
   const pv=$('#pv');
   if(Math.abs(pv.scrollTop-P.lastSet)>1.5){P.hold=Date.now()+900;P.y=pv.scrollTop}   // o dedo mexeu: assume o controle
-  if(Date.now()<P.hold){fromScroll();P.y=pv.scrollTop;P.lastSet=pv.scrollTop}
+  if(Date.now()<P.hold){fromScroll();cv=kp;P.y=pv.scrollTop;P.lastSet=pv.scrollTop}
   else if(P.mode==='scroll'){
     if(playing){P.y+=cfg.speed*dt;pv.scrollTop=P.y;P.lastSet=pv.scrollTop;fromScroll();
       if(P.y>=pv.scrollHeight-pv.clientHeight-1){playing=false;updMain();showCtl()}}
     else P.lastSet=pv.scrollTop;
   }else if(SP.length){
     if(tops.length!==SP.length)measure();
-    const up=kp<KI.length?KI[kp]:SP.length-1;
-    const target=Math.max(0,tops[up]-pv.clientHeight*cfg.line/100+cfg.font*.3);
-    P.y+=(target-P.y)*Math.min(1,dt*5);pv.scrollTop=P.y;P.lastSet=pv.scrollTop;
+    // cursor contínuo: anda no ritmo da sua fala enquanto você fala, e é puxado de leve para o que o microfone reconheceu
+    const speaking=performance.now()-(P.lastAdv||0)<1100;
+    if(speaking)cv+=rate*dt;
+    const err=kp-cv;
+    if(err>0)cv+=err*Math.min(1,dt*(err>20?6:2.5));
+    else if(err<-8)cv+=err*Math.min(1,dt*6);
+    else if(err<-2)cv+=(kp+2-cv)*Math.min(1,dt*4);
+    cv=Math.max(0,Math.min(K.length,cv));
+    const target=Math.max(0,lineY(K.length?wordPos(cv):0)-pv.clientHeight*cfg.line/100+cfg.font*.3);
+    P.y+=(target-P.y)*Math.min(1,dt*14);pv.scrollTop=P.y;P.lastSet=pv.scrollTop;
   }
   const now=Date.now();if(room&&now-P.push>700){P.push=now;emitState()}
   requestAnimationFrame(loop);
